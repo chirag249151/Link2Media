@@ -1,45 +1,66 @@
-import { execFile } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import { promisify } from 'util';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import os from 'os';
-import { execSync } from 'child_process';
 import fs from 'fs';
 import { createReadStream } from 'fs';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { randomUUID } from 'crypto';
 
 const execFileAsync = promisify(execFile);
 
 function findYtDlpCommand() {
-  if (os.platform() === 'win32') {
-    const pythonPaths = [
-      path.join(os.homedir(), 'AppData', 'Local', 'Python', 'pythoncore-3.14-64', 'python.exe'),
-      path.join(os.homedir(), 'AppData', 'Local', 'Python', 'Python314', 'python.exe')
-    ];
+  if (process.env.YT_DLP_PATH) {
+    return { executable: process.env.YT_DLP_PATH, args: [] };
+  }
 
+  if (os.platform() === 'win32') {
+    const pythonPaths = [];
+    const pythonRoot = path.join(os.homedir(), 'AppData', 'Local', 'Python');
+
+    try {
+      for (const entry of fs.readdirSync(pythonRoot, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          pythonPaths.push(path.join(pythonRoot, entry.name, 'python.exe'));
+        }
+      }
+    } catch (error) {
+      // Python may be installed outside the per-user location.
+    }
+
+    pythonPaths.push('python.exe');
     for (const pythonPath of pythonPaths) {
       try {
-        execSync(`"${pythonPath}" -m yt_dlp --version`, { stdio: 'ignore' });
+        execFileSync(pythonPath, ['-m', 'yt_dlp', '--version'], {
+          stdio: 'ignore',
+          timeout: 5000,
+          windowsHide: true
+        });
         return { executable: pythonPath, args: ['-m', 'yt_dlp'] };
       } catch (error) {
         // Try the next Python installation.
       }
     }
-  }
 
-  try {
-    const command = os.platform() === 'win32' ? 'where yt-dlp.exe' : 'which yt-dlp';
-    const result = execSync(command, { encoding: 'utf-8' }).trim();
-    if (result) {
-      return {
-        executable: result.split(/\r?\n/)[0],
-        args: []
-      };
+    try {
+      execFileSync('py.exe', ['-3', '-m', 'yt_dlp', '--version'], {
+        stdio: 'ignore',
+        timeout: 5000,
+        windowsHide: true
+      });
+      return { executable: 'py.exe', args: ['-3', '-m', 'yt_dlp'] };
+    } catch (error) {
+      // Return the standard executable name so missing installations produce a clear runtime error.
     }
-  } catch (error) {
-    // Fall back to the executable name so PATH-based installations still work.
+
+    try {
+      const result = execFileSync('where.exe', ['yt-dlp.exe'], {
+        encoding: 'utf8',
+        windowsHide: true
+      }).trim();
+      if (result) return { executable: result.split(/\r?\n/)[0], args: [] };
+    } catch (error) {
+      // Fall back to PATH so Windows does not require a specific install directory.
+    }
   }
 
   return {
@@ -49,15 +70,19 @@ function findYtDlpCommand() {
 }
 
 function findFFmpegPath() {
-  try {
-    const command = os.platform() === 'win32' ? 'where ffmpeg.exe' : 'which ffmpeg';
-    const result = execSync(command, { encoding: 'utf-8' }).trim();
-    if (result) return path.dirname(result.split(/\r?\n/)[0]);
-  } catch (error) {
-    // FFmpeg is not in PATH; check the standard per-user WinGet location on Windows.
-  }
+  if (process.env.FFMPEG_LOCATION) return process.env.FFMPEG_LOCATION;
 
   if (os.platform() === 'win32') {
+    try {
+      const result = execFileSync('where.exe', ['ffmpeg.exe'], {
+        encoding: 'utf8',
+        windowsHide: true
+      }).trim();
+      if (result) return path.dirname(result.split(/\r?\n/)[0]);
+    } catch (error) {
+      // Check the standard per-user WinGet location on Windows.
+    }
+
     const packagesPath = path.join(
       os.homedir(),
       'AppData',
@@ -87,25 +112,68 @@ function findFFmpegPath() {
 
 const YT_DLP = findYtDlpCommand();
 const FFMPEG_PATH = findFFmpegPath();
-const DOWNLOADS_DIR = path.join(process.cwd(), 'downloads');
+const YT_DLP_RUNTIME_ARGS = ['--js-runtimes', 'node'];
+const DOWNLOADS_DIR = path.resolve(
+  process.env.DOWNLOADS_DIR || path.join(process.cwd(), 'downloads')
+);
+const completedDownloads = new Map();
+const activeDownloads = new Set();
+const DOWNLOAD_TTL_MS = 60 * 60 * 1000;
 
-function getYtDlpErrorMessage(error, action) {
-  if (error.killed || error.code === 'ETIMEDOUT') {
+function sanitizeDiagnostic(message) {
+  return String(message)
+    .replace(/https?:\/\/[^\s"'<>]+/gi, (value) => {
+      try {
+        const url = new URL(value);
+        return `${url.protocol}//${url.host}${url.pathname}`;
+      } catch (error) {
+        return '[URL redacted]';
+      }
+    })
+    .slice(0, 1500);
+}
+
+export function getYtDlpErrorMessage(error, action) {
+  const details = error.stderr?.trim() || error.message || '';
+  const normalized = details.toLowerCase();
+
+  if (error.killed || error.code === 'ETIMEDOUT' || error.signal === 'SIGTERM') {
     return `Timed out while ${action}. The video site may be slow; please try again.`;
   }
 
-  const details = error.stderr?.trim();
-  if (/sign in to confirm you're not a bot|confirm you're not a bot/i.test(details || error.message || '')) {
-    return 'YouTube is blocking automated requests from this hosted server. The link may work when you run the app locally, but some videos may still require YouTube sign-in. Do not upload personal browser cookies to this public website.';
+  if (error.code === 'ENOENT') {
+    return 'yt-dlp is not installed or could not be started. Check the server installation and YT_DLP_PATH setting.';
   }
 
-  return details || error.message || `Failed while ${action}.`;
+  if (/sign in to confirm|confirm you're not a bot|not a bot/i.test(normalized)) {
+    return 'YouTube rejected this server request with an anti-bot or sign-in check. Updating yt-dlp may help with extractor changes, but hosted IPs can still be blocked. Do not upload personal browser cookies to this public website.';
+  }
+
+  if (/private video|this video is private|private content/i.test(normalized)) {
+    return 'This video is private or requires authorization. Use a public video or an official download option available to the owner.';
+  }
+
+  if (/video unavailable|video is unavailable|has been removed|not available in your country/i.test(normalized)) {
+    return 'This video is unavailable, removed, or restricted in this location.';
+  }
+
+  if (/http error 429|too many requests|rate.?limit/i.test(normalized)) {
+    return 'The video platform is rate-limiting this server. Wait before retrying or use an official download option.';
+  }
+
+  if (/unsupported url/i.test(normalized)) {
+    return 'This URL is not supported by yt-dlp. Check that it is a direct link from a supported platform.';
+  }
+
+  if (/ffmpeg|ffprobe/i.test(normalized)) {
+    return 'FFmpeg or FFprobe is unavailable or failed. Install both tools and ensure they are on PATH.';
+  }
+
+  return sanitizeDiagnostic(details) || `Failed while ${action}.`;
 }
 
 // Ensure downloads directory exists
-if (!fs.existsSync(DOWNLOADS_DIR)) {
-  fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
-}
+fs.mkdirSync(DOWNLOADS_DIR, { recursive: true });
 
 export class VideoService {
   /**
@@ -115,6 +183,7 @@ export class VideoService {
     try {
       const { stdout } = await execFileAsync(YT_DLP.executable, [
         ...YT_DLP.args,
+        ...YT_DLP_RUNTIME_ARGS,
         '--force-ipv4',
         '-j',
         '--no-warnings',
@@ -127,7 +196,7 @@ export class VideoService {
       });
 
       const data = JSON.parse(stdout);
-      
+
       // Extract best quality combinations (video + audio)
       const formats = this.getBestFormats(data.formats || []);
       
@@ -141,10 +210,11 @@ export class VideoService {
         uploadDate: data.upload_date || 'Unknown'
       };
     } catch (error) {
-      console.error('Video info error:', error.stderr?.trim() || error.message);
+      const message = getYtDlpErrorMessage(error, 'fetching video information');
+      console.error('Video info failed:', message);
       return {
         success: false,
-        error: getYtDlpErrorMessage(error, 'fetching video information')
+        error: message
       };
     }
   }
@@ -208,7 +278,9 @@ export class VideoService {
    * Download video with specified quality and stream to client
    */
   static async downloadVideo(url, format = 'bestvideo+bestaudio/best', mode = 'video') {
-    const tempDir = path.join(DOWNLOADS_DIR, Date.now().toString());
+    const downloadId = randomUUID();
+    const tempDir = path.join(DOWNLOADS_DIR, downloadId);
+    activeDownloads.add(downloadId);
     
     try {
       if (!['video', 'audio'].includes(mode)) {
@@ -225,7 +297,9 @@ export class VideoService {
       
       // Build command with format and output template
       const args = [
+        ...YT_DLP_RUNTIME_ARGS,
         '--force-ipv4',
+        ...(mode === 'video' ? ['--merge-output-format', 'mp4'] : []),
         '-f',
         mode === 'audio' ? 'bestaudio' : format,
         '-o',
@@ -236,10 +310,6 @@ export class VideoService {
 
       if (FFMPEG_PATH) {
         args.unshift('--ffmpeg-location', FFMPEG_PATH);
-      }
-
-      if (mode === 'video') {
-        args.splice(5, 0, '--merge-output-format', 'mp4');
       }
 
       console.log(`Downloading ${mode}${mode === 'video' ? ` with format: ${format}` : ''}`);
@@ -272,74 +342,101 @@ export class VideoService {
       const filePath = path.join(tempDir, videoFile);
       const fileSize = fs.statSync(filePath).size;
       const fileSizeMB = (fileSize / (1024 * 1024)).toFixed(2);
+      completedDownloads.set(downloadId, { filePath, tempDir, filename: videoFile });
 
       console.log(`✅ ${mode === 'audio' ? 'Audio' : 'Video'} downloaded successfully: ${videoFile} (${fileSizeMB}MB)`);
 
       return {
         success: true,
         message: `${mode === 'audio' ? 'Audio' : 'Video'} downloaded successfully`,
+        downloadId,
         filename: videoFile,
-        filePath: filePath,
         fileSize: fileSize,
-        fileSizeMB: fileSizeMB,
-        tempDir: tempDir
+        fileSizeMB: fileSizeMB
       };
     } catch (error) {
-      console.error('Download error:', error.stderr?.trim() || error.message);
-      
+      const message = getYtDlpErrorMessage(error, 'downloading the video');
+      console.error('Download failed:', message);
+
       // Cleanup temp directory on error
       try {
         if (fs.existsSync(tempDir)) {
           fs.rmSync(tempDir, { recursive: true, force: true });
         }
-      } catch (e) {
-        // Ignore cleanup errors
+      } catch (cleanupError) {
+        console.error('Failed to clean up incomplete download:', cleanupError.message);
       }
 
       return {
         success: false,
-        error: getYtDlpErrorMessage(error, 'downloading the video')
+        error: message
       };
+    } finally {
+      activeDownloads.delete(downloadId);
     }
   }
 
   /**
-   * Get file for streaming/download
+   * Get a completed file by its opaque download ID
    */
-  static getDownloadFile(filePath) {
+  static getDownloadFile(downloadId) {
     try {
-      const resolvedPath = path.resolve(filePath);
+      if (typeof downloadId !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(downloadId)) {
+        return { success: false, error: 'Invalid download ID' };
+      }
+
+      const download = completedDownloads.get(downloadId);
+      if (!download) {
+        return { success: false, error: 'Download expired or is no longer available. Please download the media again.' };
+      }
+      if (activeDownloads.has(downloadId)) {
+        return { success: false, error: 'This download is already being streamed.' };
+      }
+
+      const resolvedPath = path.resolve(download.filePath);
       const relativePath = path.relative(DOWNLOADS_DIR, resolvedPath);
 
       if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
-        return {
-          success: false,
-          error: 'File is outside the downloads directory'
-        };
+        return { success: false, error: 'File is outside the downloads directory' };
       }
 
       if (!fs.existsSync(resolvedPath) || !fs.statSync(resolvedPath).isFile()) {
-        return {
-          success: false,
-          error: 'File not found'
-        };
+        completedDownloads.delete(downloadId);
+        return { success: false, error: 'Download file is no longer available. Please download the media again.' };
       }
 
-      const fileSize = fs.statSync(resolvedPath).size;
-      const filename = path.basename(resolvedPath);
+      const stats = fs.statSync(resolvedPath);
+      if (Date.now() - stats.mtimeMs > DOWNLOAD_TTL_MS) {
+        this.releaseDownload(downloadId);
+        return { success: false, error: 'Download expired. Please download the media again.' };
+      }
+
+      const fileSize = stats.size;
+      activeDownloads.add(downloadId);
 
       return {
         success: true,
-        filePath: resolvedPath,
-        filename: filename,
+        downloadId,
+        filename: download.filename,
         fileSize: fileSize,
         stream: createReadStream(resolvedPath)
       };
     } catch (error) {
-      return {
-        success: false,
-        error: error.message
-      };
+      return { success: false, error: error.message };
+    }
+  }
+
+  static releaseDownload(downloadId) {
+    const download = completedDownloads.get(downloadId);
+    activeDownloads.delete(downloadId);
+    completedDownloads.delete(downloadId);
+
+    if (download) {
+      try {
+        fs.rmSync(download.tempDir, { recursive: true, force: true });
+      } catch (error) {
+        console.error('Failed to remove completed download:', error.message);
+      }
     }
   }
 
@@ -348,19 +445,20 @@ export class VideoService {
    */
   static cleanupOldDownloads() {
     try {
-      const dirs = fs.readdirSync(DOWNLOADS_DIR);
+      const entries = fs.readdirSync(DOWNLOADS_DIR, { withFileTypes: true });
       const now = Date.now();
-      const ONE_HOUR = 60 * 60 * 1000;
 
-      dirs.forEach(dir => {
-        const dirPath = path.join(DOWNLOADS_DIR, dir);
+      for (const entry of entries) {
+        if (!entry.isDirectory() || activeDownloads.has(entry.name)) continue;
+
+        const dirPath = path.join(DOWNLOADS_DIR, entry.name);
         const stats = fs.statSync(dirPath);
-        
-        if (now - stats.mtimeMs > ONE_HOUR) {
-          fs.rmSync(dirPath, { recursive: true, force: true });
-          console.log(`Cleaned up old download: ${dir}`);
-        }
-      });
+        if (now - stats.mtimeMs <= DOWNLOAD_TTL_MS) continue;
+
+        fs.rmSync(dirPath, { recursive: true, force: true });
+        completedDownloads.delete(entry.name);
+        console.log(`Cleaned up expired download: ${entry.name}`);
+      }
     } catch (error) {
       console.error('Cleanup error:', error.message);
     }
@@ -373,6 +471,7 @@ export class VideoService {
     try {
       const { stdout } = await execFileAsync(YT_DLP.executable, [
         ...YT_DLP.args,
+        ...YT_DLP_RUNTIME_ARGS,
         '--no-warnings',
         '-e',
         url
@@ -397,9 +496,10 @@ export class VideoService {
 }
 
 // Cleanup old downloads every hour
-setInterval(() => {
+const cleanupInterval = setInterval(() => {
   VideoService.cleanupOldDownloads();
 }, 60 * 60 * 1000);
+cleanupInterval.unref();
 
 // Initial cleanup
 VideoService.cleanupOldDownloads();

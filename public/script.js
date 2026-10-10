@@ -195,7 +195,7 @@ async function downloadMedia() {
         console.log('💾 Size:', data.fileSizeMB + ' MB');
 
         // Download the file from server
-        downloadFileFromServer(data.filePath, data.filename);
+        downloadFileFromServer(data.downloadId);
 
         setTimeout(() => {
             progressSection.style.display = 'none';
@@ -213,7 +213,7 @@ async function downloadMedia() {
 }
 
 // Download file from server
-async function downloadFileFromServer(filePath, filename) {
+async function downloadFileFromServer(downloadId) {
     try {
         // Create a temporary form to post and download
         const form = document.createElement('form');
@@ -223,8 +223,8 @@ async function downloadFileFromServer(filePath, filename) {
 
         const input = document.createElement('input');
         input.type = 'hidden';
-        input.name = 'filePath';
-        input.value = filePath;
+        input.name = 'downloadId';
+        input.value = downloadId;
 
         form.appendChild(input);
         document.body.appendChild(form);

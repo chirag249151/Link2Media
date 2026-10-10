@@ -44,7 +44,7 @@ A full-featured web application to download videos from any popular platform (Yo
 
 Before you begin, ensure you have the following installed:
 
-1. **Node.js** (v14 or higher) - [Download](https://nodejs.org/)
+1. **Node.js** (v22 or higher) - [Download](https://nodejs.org/)
 2. **yt-dlp** - Video downloader
    - **Windows**: `choco install yt-dlp` (using Chocolatey)
    - **Mac**: `brew install yt-dlp`
@@ -73,6 +73,11 @@ yt-dlp --version
 
 If not installed, follow the instructions above for your OS.
 
+On Windows, the app can also use a Python installation with yt-dlp installed:
+```powershell
+python -m yt_dlp --version
+```
+
 ### 4. Start the Server
 ```bash
 npm start
@@ -81,6 +86,11 @@ npm start
 Or for development with auto-reload:
 ```bash
 npm run dev
+```
+
+Run the built-in error-handling tests with:
+```bash
+npm test
 ```
 
 ### 5. Open in Browser
@@ -100,7 +110,7 @@ Audio is saved in the source audio format provided by the platform (for example,
 
 ## ☁️ Deploy to Render
 
-This project includes a Docker configuration that installs Node.js, yt-dlp, and FFmpeg. To deploy it:
+This project uses Docker on Render so the service has a consistent Node.js runtime, yt-dlp installation, and FFmpeg/FFprobe binaries. The Dockerfile pins yt-dlp to version `2026.8.19` and installs FFmpeg from Debian packages.
 
 1. Push the project, including `Dockerfile` and `render.yaml`, to your GitHub repository.
 2. Sign in to [Render](https://render.com/) and choose **New + → Blueprint**.
@@ -108,7 +118,7 @@ This project includes a Docker configuration that installs Node.js, yt-dlp, and 
 4. Review the `link-to-media` web service and choose **Apply**.
 5. Wait for the Docker build and deployment to finish, then open the `.onrender.com` URL shown in the service dashboard.
 
-Render checks `/health` to confirm that the server is ready. No environment secrets are required.
+Render checks `/health` to confirm that the server is ready. The application listens on Render's assigned `PORT`; no environment secrets are required. Keep the service to one instance unless completed-download metadata and files are moved to shared storage.
 
 **Important:** The included free plan uses an ephemeral filesystem. Downloaded files are temporary, are removed when the instance restarts, and the app already cleans up old files after an hour. Free web services may sleep while idle and take time to wake. Video downloads also use significant CPU, disk, and bandwidth; use the service only for content you are authorized to download and check Render's current usage limits before sharing the public URL. Persistent storage and higher resource limits require an appropriate paid plan.
 
@@ -118,23 +128,15 @@ Render checks `/health` to confirm that the server is ready. No environment secr
 
 ### Environment Variables
 
-Create a `.env` file in the project root:
+Optional local settings (the Docker deployment sets downloader paths itself):
 
 ```env
-# Server Port
 PORT=3000
-
-# Node Environment
 NODE_ENV=development
-
-# Download Directory
-DOWNLOAD_DIR=./downloads
-
-# Max file size (in MB)
-MAX_FILE_SIZE=5000
-
-# Request timeout (in milliseconds)
-REQUEST_TIMEOUT=300000
+DOWNLOADS_DIR=./downloads
+# Optional overrides:
+# YT_DLP_PATH=C:\path\to\yt-dlp.exe
+# FFMPEG_LOCATION=C:\path\to\ffmpeg\bin
 ```
 
 ## 📁 Project Structure
@@ -208,10 +210,15 @@ Set `"mode": "audio"` to download the best audio-only stream; the `format` field
 ```json
 {
   "success": true,
-  "message": "Video download started",
-  "filename": "video_title.mp4"
+  "message": "Video ready for download",
+  "downloadId": "opaque-download-id",
+  "filename": "video_title.mp4",
+  "fileSize": 123456,
+  "fileSizeMB": "0.12"
 }
 ```
+
+The frontend sends that `downloadId` to `POST /api/video/file` to stream the file. The browser never submits a filesystem path. Download IDs are process-local and expire when the file is streamed, after one hour, or when the service restarts.
 
 ## 🎯 Quality Selection
 
@@ -263,9 +270,9 @@ Increase the REQUEST_TIMEOUT in .env file (in milliseconds)
 
 ## 🔒 Security & Privacy
 
-- No videos are stored on the server
+- Downloaded media is stored temporarily on the server for streaming to the user
 - No personal data is collected
-- URLs are not logged
+- Submitted full URLs are not logged; query strings are removed from yt-dlp URL diagnostics
 - Each download is temporary
 - Uses HTTPS recommended for production
 
@@ -281,46 +288,7 @@ The creators are not liable for misuse of this tool.
 
 ## 🚀 Deployment
 
-### Deploy to Heroku
-```bash
-# Create Heroku app
-heroku create your-app-name
-
-# Add buildpacks
-heroku buildpacks:add heroku/nodejs
-heroku buildpacks:add https://github.com/jonathanong/heroku-buildpack-ffmpeg-latest.git
-heroku buildpacks:add https://github.com/puppeteer/heroku-buildpack.git
-
-# Deploy
-git push heroku main
-```
-
-### Deploy to Vercel (Frontend only)
-The frontend can be deployed to Vercel, but the backend needs a server that supports long-running processes.
-
-### Deploy using Docker
-```dockerfile
-FROM node:18-alpine
-
-# Install yt-dlp and ffmpeg
-RUN apk add --no-cache \
-    python3 \
-    py3-pip \
-    ffmpeg
-
-RUN pip install yt-dlp
-
-WORKDIR /app
-
-COPY package*.json ./
-RUN npm ci --only=production
-
-COPY . .
-
-EXPOSE 3000
-
-CMD ["node", "server.js"]
-```
+The repository's `Dockerfile` and `render.yaml` are the supported production deployment configuration. This backend requires a long-running Node.js process, yt-dlp, FFmpeg/FFprobe, and writable temporary disk; a serverless frontend deployment alone does not provide those requirements.
 
 ## 💡 Tips & Tricks
 
