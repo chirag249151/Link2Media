@@ -110,7 +110,7 @@ Audio is saved in the source audio format provided by the platform (for example,
 
 ## ☁️ Deploy to Render
 
-This project uses Docker on Render so the service has a consistent Node.js runtime, yt-dlp installation, and FFmpeg/FFprobe binaries. The Dockerfile pins yt-dlp to version `2026.8.19` and installs FFmpeg from Debian packages.
+This project uses Docker on Render so the service has a consistent Node.js runtime, yt-dlp installation, and FFmpeg/FFprobe binaries. The Dockerfile pins yt-dlp to version `2026.12.12` and installs FFmpeg from Debian packages.
 
 1. Push the project, including `Dockerfile` and `render.yaml`, to your GitHub repository.
 2. Sign in to [Render](https://render.com/) and choose **New + → Blueprint**.

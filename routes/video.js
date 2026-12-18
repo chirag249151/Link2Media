@@ -11,5 +11,6 @@ router.post('/download', downloadVideo);
 
 // Get file stream (actual file download)
 router.post('/file', getFile);
+router.get('/file/:downloadId', getFile);
 
 export default router;

@@ -83,7 +83,7 @@ export async function getFile(req, res) {
   let acquiredDownloadId;
 
   try {
-    const { downloadId } = req.body || {};
+    const downloadId = req.params?.downloadId || req.body?.downloadId;
 
     if (!downloadId) {
       return res.status(400).json({
@@ -106,6 +106,7 @@ export async function getFile(req, res) {
     // Set a standards-compliant attachment header, including for Unicode filenames.
     res.attachment(fileInfo.filename);
     res.setHeader('Content-Length', fileInfo.fileSize);
+    res.setHeader('Cache-Control', 'private, no-store');
 
     let released = false;
     const releaseDownload = () => {

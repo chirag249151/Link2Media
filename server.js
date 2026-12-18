@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import videoRoutes from './routes/video.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { getDependencyStatus } from './services/videoService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,7 +34,15 @@ app.use('/api/', limiter);
 app.use('/api/video', videoRoutes);
 
 app.get('/health', (req, res) => {
-  res.status(200).json({ status: 'ok' });
+  const dependencies = getDependencyStatus();
+  const ready = dependencies.ytDlp.available &&
+    dependencies.ffmpeg.available &&
+    dependencies.ffprobe.available;
+
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ok' : 'degraded',
+    dependencies
+  });
 });
 
 // Serve index.html for root path

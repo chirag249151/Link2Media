@@ -64,7 +64,7 @@ async function getVideoInfo() {
             body: JSON.stringify({ url })
         });
 
-        const data = await response.json();
+        const data = await readJsonResponse(response);
 
         loadingSection.style.display = 'none';
 
@@ -180,7 +180,7 @@ async function downloadMedia() {
         // Simulate progress while downloading
         simulateProgress();
 
-        const data = await response.json();
+        const data = await readJsonResponse(response);
 
         if (!response.ok || !data.success) {
             progressSection.style.display = 'none';
@@ -215,23 +215,26 @@ async function downloadMedia() {
 // Download file from server
 async function downloadFileFromServer(downloadId) {
     try {
-        // Create a temporary form to post and download
-        const form = document.createElement('form');
-        form.method = 'POST';
-        form.action = `${API_BASE}/video/file`;
-        form.style.display = 'none';
-
-        const input = document.createElement('input');
-        input.type = 'hidden';
-        input.name = 'downloadId';
-        input.value = downloadId;
-
-        form.appendChild(input);
-        document.body.appendChild(form);
-        form.submit();
-        document.body.removeChild(form);
+        const link = document.createElement('a');
+        link.href = `${API_BASE}/video/file/${encodeURIComponent(downloadId)}`;
+        link.download = '';
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
     } catch (error) {
         console.error('Error downloading file:', error);
+    }
+}
+
+async function readJsonResponse(response) {
+    const text = await response.text();
+    if (!text) return {};
+
+    try {
+        return JSON.parse(text);
+    } catch (_) {
+        throw new Error(`Server returned an invalid response (HTTP ${response.status})`);
     }
 }
 

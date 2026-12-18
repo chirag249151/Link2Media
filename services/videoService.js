@@ -107,6 +107,15 @@ function findFFmpegPath() {
     }
   }
 
+  if (process.platform === 'linux') {
+    for (const candidate of ['/usr/bin', '/usr/local/bin']) {
+      if (fs.existsSync(path.join(candidate, 'ffmpeg')) &&
+          fs.existsSync(path.join(candidate, 'ffprobe'))) {
+        return candidate;
+      }
+    }
+  }
+
   return null;
 }
 
@@ -119,6 +128,65 @@ const DOWNLOADS_DIR = path.resolve(
 const completedDownloads = new Map();
 const activeDownloads = new Set();
 const DOWNLOAD_TTL_MS = 60 * 60 * 1000;
+
+let cachedDependencyStatus = null;
+
+export function getDependencyStatus() {
+  if (cachedDependencyStatus) return cachedDependencyStatus;
+
+  const dependencies = {
+    ytDlp: { available: false, version: null },
+    ffmpeg: { available: false, version: null },
+    ffprobe: { available: false, version: null }
+  };
+
+  try {
+    const version = execFileSync(YT_DLP.executable, [
+      ...YT_DLP.args,
+      '--version'
+    ], {
+      encoding: 'utf8',
+      timeout: 10000,
+      windowsHide: true
+    }).trim();
+    dependencies.ytDlp = { available: true, version };
+  } catch (error) {
+    dependencies.ytDlp = {
+      available: false,
+      version: null,
+      error: error.code || error.message
+    };
+  }
+
+  for (const dependency of ['ffmpeg', 'ffprobe']) {
+    try {
+      const executable = FFMPEG_PATH
+        ? path.join(FFMPEG_PATH, process.platform === 'win32' ? `${dependency}.exe` : dependency)
+        : dependency;
+      const versionOutput = execFileSync(executable, ['-version'], {
+        encoding: 'utf8',
+        timeout: 10000,
+        windowsHide: true
+      });
+      dependencies[dependency] = {
+        available: true,
+        version: versionOutput.split(/\r?\n/, 1)[0]
+      };
+    } catch (error) {
+      dependencies[dependency] = {
+        available: false,
+        version: null,
+        error: error.code || error.message
+      };
+    }
+  }
+
+  cachedDependencyStatus = dependencies;
+  return cachedDependencyStatus;
+}
+
+// Resolve and cache dependency versions once, so /health stays fast.
+getDependencyStatus();
 
 function sanitizeDiagnostic(message) {
   return String(message)
@@ -185,6 +253,11 @@ export class VideoService {
         ...YT_DLP.args,
         ...YT_DLP_RUNTIME_ARGS,
         '--force-ipv4',
+        '--socket-timeout',
+        '30',
+        '--retries',
+        '3',
+        '--no-playlist',
         '-j',
         '--no-warnings',
         url
@@ -211,7 +284,12 @@ export class VideoService {
       };
     } catch (error) {
       const message = getYtDlpErrorMessage(error, 'fetching video information');
-      console.error('Video info failed:', message);
+      console.error('Video info failed:', {
+        exitCode: error.code ?? null,
+        signal: error.signal ?? null,
+        stderr: sanitizeDiagnostic(error.stderr?.trim() || '').slice(0, 1500),
+        message
+      });
       return {
         success: false,
         error: message
@@ -299,6 +377,14 @@ export class VideoService {
       const args = [
         ...YT_DLP_RUNTIME_ARGS,
         '--force-ipv4',
+        '--socket-timeout',
+        '30',
+        '--retries',
+        '3',
+        '--fragment-retries',
+        '3',
+        '--skip-unavailable-fragments',
+        '--no-playlist',
         ...(mode === 'video' ? ['--merge-output-format', 'mp4'] : []),
         '-f',
         mode === 'audio' ? 'bestaudio' : format,
@@ -356,7 +442,12 @@ export class VideoService {
       };
     } catch (error) {
       const message = getYtDlpErrorMessage(error, 'downloading the video');
-      console.error('Download failed:', message);
+      console.error('Download failed:', {
+        exitCode: error.code ?? null,
+        signal: error.signal ?? null,
+        stderr: sanitizeDiagnostic(error.stderr?.trim() || '').slice(0, 1500),
+        message
+      });
 
       // Cleanup temp directory on error
       try {

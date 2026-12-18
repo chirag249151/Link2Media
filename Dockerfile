@@ -11,7 +11,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN python3 -m venv /opt/yt-dlp \
-    && /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp==2026.8.19" \
+    && /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp==2026.12.12" \
     && /opt/yt-dlp/bin/yt-dlp --version \
     && ffmpeg -version >/dev/null \
     && ffprobe -version >/dev/null
